@@ -16,453 +16,425 @@ import com.smartbudget.dto.SupplierResolution;
 @Service
 public class InvoiceValidationService {
 
-    private static final BigDecimal MONEY_TOTAL_TOLERANCE =
-            new BigDecimal("0.001");
+        private static final BigDecimal MONEY_TOTAL_TOLERANCE = new BigDecimal("0.001");
 
-    private static final BigDecimal MIN_LINE_CALCULATION_TOLERANCE =
-            new BigDecimal("0.02");
+        private static final BigDecimal MIN_LINE_CALCULATION_TOLERANCE = new BigDecimal("0.02");
 
-    private static final BigDecimal HALF_CENT =
-            new BigDecimal("0.005");
+        private static final BigDecimal HALF_CENT = new BigDecimal("0.005");
 
-    private final SupplierNormalizationService
-            supplierNormalizationService;
+        private final SupplierNormalizationService supplierNormalizationService;
 
-    public InvoiceValidationService(
-            SupplierNormalizationService supplierNormalizationService) {
+        public InvoiceValidationService(
+                        SupplierNormalizationService supplierNormalizationService) {
 
-        this.supplierNormalizationService =
-                supplierNormalizationService;
-    }
-
-    public InvoiceValidationResult validate(
-            InvoiceApprovalRequest request) {
-
-        List<String> warnings =
-                new ArrayList<>();
-
-        List<InvoiceItemValidationResponse>
-                itemValidations =
-                new ArrayList<>();
-
-        if (request == null) {
-
-            warnings.add(
-                    "Invoice data is required.");
-
-            return new InvoiceValidationResult(
-                    false,
-                    warnings,
-                    itemValidations);
+                this.supplierNormalizationService = supplierNormalizationService;
         }
 
-        validateHeader(
-                request,
-                warnings);
+        public InvoiceValidationResult validate(
+                        InvoiceApprovalRequest request) {
 
-        validateItems(
-                request,
-                warnings,
-                itemValidations);
+                List<String> warnings = new ArrayList<>();
 
-        return new InvoiceValidationResult(
-                warnings.isEmpty()
-                        && itemValidations.isEmpty(),
-                warnings,
-                itemValidations);
-    }
+                List<InvoiceItemValidationResponse> itemValidations = new ArrayList<>();
 
-    private void validateHeader(
-            InvoiceApprovalRequest request,
-            List<String> warnings) {
+                if (request == null) {
 
-        if (isBlank(request.supplier())) {
+                        warnings.add(
+                                        "Invoice data is required.");
 
-            warnings.add(
-                    "Supplier is required.");
+                        return new InvoiceValidationResult(
+                                        false,
+                                        warnings,
+                                        itemValidations);
+                }
 
-        } else {
+                validateHeader(
+                                request,
+                                warnings);
 
-            SupplierResolution resolution =
-                    supplierNormalizationService.resolve(
-                            request.supplier());
+                validateItems(
+                                request,
+                                warnings,
+                                itemValidations);
 
-            if (!resolution.recognized()) {
-
-                warnings.add(
-                        "Supplier is not recognised.");
-            }
+                return new InvoiceValidationResult(
+                                warnings.isEmpty()
+                                                && itemValidations.isEmpty(),
+                                warnings,
+                                itemValidations);
         }
 
-        if (isBlank(request.invoiceNumber())) {
+        private void validateHeader(
+                        InvoiceApprovalRequest request,
+                        List<String> warnings) {
 
-            warnings.add(
-                    "Invoice number is required.");
+                if (isBlank(request.supplier())) {
+
+                        warnings.add(
+                                        "Supplier is required.");
+
+                } else {
+
+                        SupplierResolution resolution = supplierNormalizationService.resolve(
+                                        request.supplier());
+
+                        if (!resolution.recognized()) {
+
+                                warnings.add(
+                                                "Supplier name does not match a configured supplier alias. Please check the supplier name.");
+                        }
+                }
+
+                if (isBlank(request.invoiceNumber())) {
+
+                        warnings.add(
+                                        "Invoice number is required.");
+                }
+
+                if (isBlank(request.invoiceDate())) {
+
+                        warnings.add(
+                                        "Invoice date is required.");
+
+                } else {
+
+                        try {
+
+                                LocalDate.parse(
+                                                request.invoiceDate());
+
+                        } catch (DateTimeParseException exception) {
+
+                                warnings.add(
+                                                "Invoice date must use YYYY-MM-DD format.");
+                        }
+                }
+
+                if (request.subtotalExGst() == null) {
+
+                        warnings.add(
+                                        "Invoice ex GST subtotal is required.");
+
+                } else if (isNegative(
+                                request.subtotalExGst())) {
+
+                        warnings.add(
+                                        "Invoice ex GST subtotal cannot be negative.");
+                }
+
+                if (request.gst() == null) {
+
+                        warnings.add(
+                                        "Invoice GST is required.");
+
+                } else if (isNegative(
+                                request.gst())) {
+
+                        warnings.add(
+                                        "Invoice GST cannot be negative.");
+                }
+
+                if (request.total() == null) {
+
+                        warnings.add(
+                                        "Invoice total is required.");
+
+                } else if (isNegative(
+                                request.total())) {
+
+                        warnings.add(
+                                        "Invoice total cannot be negative.");
+                }
+
+                if (request.subtotalExGst() != null
+                                && request.gst() != null
+                                && request.total() != null) {
+
+                        BigDecimal calculatedTotal = request.subtotalExGst()
+                                        .add(
+                                                        request.gst());
+
+                        if (!moneyMatches(
+                                        calculatedTotal,
+                                        request.total())) {
+
+                                warnings.add(
+                                                "Invoice subtotal plus GST does not match the invoice total.");
+                        }
+                }
         }
 
-        if (isBlank(request.invoiceDate())) {
+        private void validateItems(
+                        InvoiceApprovalRequest request,
+                        List<String> warnings,
+                        List<InvoiceItemValidationResponse> itemValidations) {
 
-            warnings.add(
-                    "Invoice date is required.");
+                if (request.items() == null
+                                || request.items().isEmpty()) {
 
-        } else {
+                        warnings.add(
+                                        "Invoice must contain at least one line item.");
 
-            try {
+                        return;
+                }
 
-                LocalDate.parse(
-                        request.invoiceDate());
+                BigDecimal exGstSum = BigDecimal.ZERO;
 
-            } catch (DateTimeParseException exception) {
+                BigDecimal gstSum = BigDecimal.ZERO;
 
-                warnings.add(
-                        "Invoice date must use YYYY-MM-DD format.");
-            }
+                BigDecimal totalSum = BigDecimal.ZERO;
+
+                boolean canValidateExGstSum = true;
+                boolean canValidateGstSum = true;
+                boolean canValidateTotalSum = true;
+
+                for (int index = 0; index < request.items().size(); index++) {
+
+                        InvoiceApprovalLineItem item = request.items().get(index);
+
+                        List<String> itemWarnings = validateItem(item);
+
+                        if (!itemWarnings.isEmpty()) {
+
+                                itemValidations.add(
+                                                new InvoiceItemValidationResponse(
+                                                                index,
+                                                                itemWarnings));
+                        }
+
+                        if (item == null) {
+
+                                canValidateExGstSum = false;
+                                canValidateGstSum = false;
+                                canValidateTotalSum = false;
+
+                                continue;
+                        }
+
+                        if (item.lineExGst() != null) {
+
+                                exGstSum = exGstSum.add(
+                                                item.lineExGst());
+
+                        } else {
+
+                                canValidateExGstSum = false;
+                        }
+
+                        if (item.gstValue() != null) {
+
+                                gstSum = gstSum.add(
+                                                item.gstValue());
+
+                        } else {
+
+                                canValidateGstSum = false;
+                        }
+
+                        if (item.lineTotal() != null) {
+
+                                totalSum = totalSum.add(
+                                                item.lineTotal());
+
+                        } else {
+
+                                canValidateTotalSum = false;
+                        }
+                }
+
+                if (canValidateExGstSum
+                                && request.subtotalExGst() != null
+                                && !moneyMatches(
+                                                exGstSum,
+                                                request.subtotalExGst())) {
+
+                        warnings.add(
+                                        "Sum of line item ex GST amounts does not match the invoice subtotal.");
+                }
+
+                if (canValidateGstSum
+                                && request.gst() != null
+                                && !moneyMatches(
+                                                gstSum,
+                                                request.gst())) {
+
+                        warnings.add(
+                                        "Sum of line item GST amounts does not match the invoice GST.");
+                }
+
+                if (canValidateTotalSum
+                                && request.total() != null
+                                && !moneyMatches(
+                                                totalSum,
+                                                request.total())) {
+
+                        warnings.add(
+                                        "Sum of line item totals does not match the invoice total.");
+                }
         }
 
-        if (request.subtotalExGst() == null) {
+        private List<String> validateItem(
+                        InvoiceApprovalLineItem item) {
 
-            warnings.add(
-                    "Invoice ex GST subtotal is required.");
+                List<String> warnings = new ArrayList<>();
 
-        } else if (isNegative(
-                request.subtotalExGst())) {
+                if (item == null) {
 
-            warnings.add(
-                    "Invoice ex GST subtotal cannot be negative.");
+                        warnings.add(
+                                        "Line item is missing.");
+
+                        return warnings;
+                }
+
+                if (isBlank(item.description())) {
+
+                        warnings.add(
+                                        "Description is required.");
+                }
+
+                if (item.quantity() == null) {
+
+                        warnings.add(
+                                        "Quantity is required.");
+
+                } else if (isNegative(
+                                item.quantity())) {
+
+                        warnings.add(
+                                        "Quantity cannot be negative.");
+                }
+
+                if (item.unitPrice() == null) {
+
+                        warnings.add(
+                                        "Unit price is required.");
+
+                } else if (isNegative(
+                                item.unitPrice())) {
+
+                        warnings.add(
+                                        "Unit price cannot be negative.");
+                }
+
+                if (item.lineExGst() == null) {
+
+                        warnings.add(
+                                        "Ex GST amount is required.");
+
+                } else if (isNegative(
+                                item.lineExGst())) {
+
+                        warnings.add(
+                                        "Ex GST amount cannot be negative.");
+                }
+
+                /*
+                 * Line GST and line total are optional.
+                 * When present they still receive validation.
+                 */
+                if (item.gstValue() != null
+                                && isNegative(
+                                                item.gstValue())) {
+
+                        warnings.add(
+                                        "GST amount cannot be negative.");
+                }
+
+                if (item.lineTotal() != null
+                                && isNegative(
+                                                item.lineTotal())) {
+
+                        warnings.add(
+                                        "Line total cannot be negative.");
+                }
+
+                if (item.quantity() != null
+                                && item.unitPrice() != null
+                                && item.lineExGst() != null
+                                && !lineCalculationMatches(
+                                                item.quantity(),
+                                                item.unitPrice(),
+                                                item.lineExGst())) {
+
+                        warnings.add(
+                                        "Quantity x unit price does not match ex GST amount.");
+                }
+
+                if (item.lineExGst() != null
+                                && item.gstValue() != null
+                                && item.lineTotal() != null) {
+
+                        BigDecimal expectedTotal = item.lineExGst()
+                                        .add(
+                                                        item.gstValue());
+
+                        if (!moneyMatches(
+                                        expectedTotal,
+                                        item.lineTotal())) {
+
+                                warnings.add(
+                                                "Ex GST plus GST does not match line total.");
+                        }
+                }
+
+                return warnings;
         }
 
-        if (request.gst() == null) {
+        private boolean lineCalculationMatches(
+                        BigDecimal quantity,
+                        BigDecimal unitPrice,
+                        BigDecimal lineAmount) {
 
-            warnings.add(
-                    "Invoice GST is required.");
+                BigDecimal calculated = quantity.multiply(
+                                unitPrice);
 
-        } else if (isNegative(
-                request.gst())) {
+                BigDecimal roundingAllowance = quantity.abs()
+                                .multiply(
+                                                HALF_CENT)
+                                .add(
+                                                HALF_CENT);
 
-            warnings.add(
-                    "Invoice GST cannot be negative.");
+                BigDecimal allowedTolerance = roundingAllowance.max(
+                                MIN_LINE_CALCULATION_TOLERANCE);
+
+                return difference(
+                                calculated,
+                                lineAmount)
+                                .compareTo(
+                                                allowedTolerance) <= 0;
         }
 
-        if (request.total() == null) {
+        private boolean moneyMatches(
+                        BigDecimal first,
+                        BigDecimal second) {
 
-            warnings.add(
-                    "Invoice total is required.");
-
-        } else if (isNegative(
-                request.total())) {
-
-            warnings.add(
-                    "Invoice total cannot be negative.");
+                return difference(
+                                first,
+                                second)
+                                .compareTo(
+                                                MONEY_TOTAL_TOLERANCE) <= 0;
         }
 
-        if (request.subtotalExGst() != null
-                && request.gst() != null
-                && request.total() != null) {
+        private BigDecimal difference(
+                        BigDecimal first,
+                        BigDecimal second) {
 
-            BigDecimal calculatedTotal =
-                    request.subtotalExGst()
-                            .add(
-                                    request.gst());
-
-            if (!moneyMatches(
-                    calculatedTotal,
-                    request.total())) {
-
-                warnings.add(
-                        "Invoice subtotal plus GST does not match the invoice total.");
-            }
-        }
-    }
-
-    private void validateItems(
-            InvoiceApprovalRequest request,
-            List<String> warnings,
-            List<InvoiceItemValidationResponse>
-                    itemValidations) {
-
-        if (request.items() == null
-                || request.items().isEmpty()) {
-
-            warnings.add(
-                    "Invoice must contain at least one line item.");
-
-            return;
+                return first
+                                .subtract(second)
+                                .abs();
         }
 
-        BigDecimal exGstSum =
-                BigDecimal.ZERO;
+        private boolean isNegative(
+                        BigDecimal value) {
 
-        BigDecimal gstSum =
-                BigDecimal.ZERO;
-
-        BigDecimal totalSum =
-                BigDecimal.ZERO;
-
-        boolean canValidateExGstSum = true;
-        boolean canValidateGstSum = true;
-        boolean canValidateTotalSum = true;
-
-        for (int index = 0;
-                index < request.items().size();
-                index++) {
-
-            InvoiceApprovalLineItem item =
-                    request.items().get(index);
-
-            List<String> itemWarnings =
-                    validateItem(item);
-
-            if (!itemWarnings.isEmpty()) {
-
-                itemValidations.add(
-                        new InvoiceItemValidationResponse(
-                                index,
-                                itemWarnings));
-            }
-
-            if (item == null) {
-
-                canValidateExGstSum = false;
-                canValidateGstSum = false;
-                canValidateTotalSum = false;
-
-                continue;
-            }
-
-            if (item.lineExGst() != null) {
-
-                exGstSum =
-                        exGstSum.add(
-                                item.lineExGst());
-
-            } else {
-
-                canValidateExGstSum = false;
-            }
-
-            if (item.gstValue() != null) {
-
-                gstSum =
-                        gstSum.add(
-                                item.gstValue());
-
-            } else {
-
-                canValidateGstSum = false;
-            }
-
-            if (item.lineTotal() != null) {
-
-                totalSum =
-                        totalSum.add(
-                                item.lineTotal());
-
-            } else {
-
-                canValidateTotalSum = false;
-            }
+                return value.compareTo(
+                                BigDecimal.ZERO) < 0;
         }
 
-        if (canValidateExGstSum
-                && request.subtotalExGst() != null
-                && !moneyMatches(
-                        exGstSum,
-                        request.subtotalExGst())) {
+        private boolean isBlank(
+                        String value) {
 
-            warnings.add(
-                    "Sum of line item ex GST amounts does not match the invoice subtotal.");
+                return value == null
+                                || value.isBlank();
         }
-
-        if (canValidateGstSum
-                && request.gst() != null
-                && !moneyMatches(
-                        gstSum,
-                        request.gst())) {
-
-            warnings.add(
-                    "Sum of line item GST amounts does not match the invoice GST.");
-        }
-
-        if (canValidateTotalSum
-                && request.total() != null
-                && !moneyMatches(
-                        totalSum,
-                        request.total())) {
-
-            warnings.add(
-                    "Sum of line item totals does not match the invoice total.");
-        }
-    }
-
-    private List<String> validateItem(
-            InvoiceApprovalLineItem item) {
-
-        List<String> warnings =
-                new ArrayList<>();
-
-        if (item == null) {
-
-            warnings.add(
-                    "Line item is missing.");
-
-            return warnings;
-        }
-
-        if (isBlank(item.description())) {
-
-            warnings.add(
-                    "Description is required.");
-        }
-
-        if (item.quantity() == null) {
-
-            warnings.add(
-                    "Quantity is required.");
-
-        } else if (isNegative(
-                item.quantity())) {
-
-            warnings.add(
-                    "Quantity cannot be negative.");
-        }
-
-        if (item.unitPrice() == null) {
-
-            warnings.add(
-                    "Unit price is required.");
-
-        } else if (isNegative(
-                item.unitPrice())) {
-
-            warnings.add(
-                    "Unit price cannot be negative.");
-        }
-
-        if (item.lineExGst() == null) {
-
-            warnings.add(
-                    "Ex GST amount is required.");
-
-        } else if (isNegative(
-                item.lineExGst())) {
-
-            warnings.add(
-                    "Ex GST amount cannot be negative.");
-        }
-
-        /*
-         * Line GST and line total are optional.
-         * When present they still receive validation.
-         */
-        if (item.gstValue() != null
-                && isNegative(
-                        item.gstValue())) {
-
-            warnings.add(
-                    "GST amount cannot be negative.");
-        }
-
-        if (item.lineTotal() != null
-                && isNegative(
-                        item.lineTotal())) {
-
-            warnings.add(
-                    "Line total cannot be negative.");
-        }
-
-        if (item.quantity() != null
-                && item.unitPrice() != null
-                && item.lineExGst() != null
-                && !lineCalculationMatches(
-                        item.quantity(),
-                        item.unitPrice(),
-                        item.lineExGst())) {
-
-            warnings.add(
-                    "Quantity x unit price does not match ex GST amount.");
-        }
-
-        if (item.lineExGst() != null
-                && item.gstValue() != null
-                && item.lineTotal() != null) {
-
-            BigDecimal expectedTotal =
-                    item.lineExGst()
-                            .add(
-                                    item.gstValue());
-
-            if (!moneyMatches(
-                    expectedTotal,
-                    item.lineTotal())) {
-
-                warnings.add(
-                        "Ex GST plus GST does not match line total.");
-            }
-        }
-
-        return warnings;
-    }
-
-    private boolean lineCalculationMatches(
-            BigDecimal quantity,
-            BigDecimal unitPrice,
-            BigDecimal lineAmount) {
-
-        BigDecimal calculated =
-                quantity.multiply(
-                        unitPrice);
-
-        BigDecimal roundingAllowance =
-                quantity.abs()
-                        .multiply(
-                                HALF_CENT)
-                        .add(
-                                HALF_CENT);
-
-        BigDecimal allowedTolerance =
-                roundingAllowance.max(
-                        MIN_LINE_CALCULATION_TOLERANCE);
-
-        return difference(
-                calculated,
-                lineAmount)
-                .compareTo(
-                        allowedTolerance)
-                <= 0;
-    }
-
-    private boolean moneyMatches(
-            BigDecimal first,
-            BigDecimal second) {
-
-        return difference(
-                first,
-                second)
-                .compareTo(
-                        MONEY_TOTAL_TOLERANCE)
-                <= 0;
-    }
-
-    private BigDecimal difference(
-            BigDecimal first,
-            BigDecimal second) {
-
-        return first
-                .subtract(second)
-                .abs();
-    }
-
-    private boolean isNegative(
-            BigDecimal value) {
-
-        return value.compareTo(
-                BigDecimal.ZERO) < 0;
-    }
-
-    private boolean isBlank(
-            String value) {
-
-        return value == null
-                || value.isBlank();
-    }
 }
